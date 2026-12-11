@@ -34,3 +34,17 @@ class DriverViewSet(viewsets.ModelViewSet):
         if self.action in ['list', 'retrieve']:
             return [permissions.IsAuthenticated()]
         return [IsAdminUserRole()]
+
+    def destroy(self, request, *args, **kwargs):
+        from django.db import transaction
+        from fleet.models import DriverProfile
+
+        driver = self.get_object()
+        with transaction.atomic():
+            driver.is_active = False
+            driver.save(update_fields=['is_active', 'updated_at'])
+            DriverProfile.objects.filter(user=driver.user).update(is_active=False)
+            if driver.user_id:
+                driver.user.is_active = False
+                driver.user.save(update_fields=['is_active'])
+        return Response(status=status.HTTP_204_NO_CONTENT)

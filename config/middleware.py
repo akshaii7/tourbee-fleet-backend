@@ -24,8 +24,10 @@ class RequestTimingMiddleware:
         duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
         if settings.DEBUG:
-            num_queries = len(connection.queries) - initial_queries
-            msg = f"[PERF] {request.method} {request.path} {response.status_code} - {duration_ms}ms ({num_queries} DB queries)"
+            new_queries = connection.queries[initial_queries:]
+            num_queries = len(new_queries)
+            sql_ms = round(sum(float(q.get('time', 0) or 0) for q in new_queries) * 1000, 2)
+            msg = f"[PERF] {request.method} {request.path} {response.status_code} - {duration_ms}ms ({num_queries} DB queries, {sql_ms}ms SQL)"
         else:
             msg = f"[PERF] {request.method} {request.path} {response.status_code} - {duration_ms}ms"
 

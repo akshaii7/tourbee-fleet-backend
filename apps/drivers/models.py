@@ -1,6 +1,9 @@
+from contextvars import ContextVar
 from django.db import models
 from django.conf import settings
 from django.utils import timezone
+
+_driver_profile_syncing = ContextVar('_driver_profile_syncing', default=False)
 
 class Driver(models.Model):
     class DriverType(models.TextChoices):
@@ -54,6 +57,9 @@ class Driver(models.Model):
 
     def save(self, *args, **kwargs):
         super().save(*args, **kwargs)
+        if _driver_profile_syncing.get():
+            return
+        token = _driver_profile_syncing.set(True)
         try:
             from fleet.models import DriverProfile as FleetProfile, Vehicle as FleetVehicle, PaymentModeChoices
             mode = PaymentModeChoices.REVENUE_SHARING if self.driver_type == self.DriverType.PROFIT_SHARING else PaymentModeChoices.FIXED_RENT
@@ -82,7 +88,12 @@ class Driver(models.Model):
                 }
             )
         except Exception:
-            pass
+            import logging
+            logging.getLogger(__name__).exception(
+                "DriverProfile sync failed for driver_id=%s", self.id
+            )
+        finally:
+            _driver_profile_syncing.reset(token)
 
     def __str__(self):
         return f"{self.user.get_full_name() or self.user.username} [{self.get_driver_type_display()}]"

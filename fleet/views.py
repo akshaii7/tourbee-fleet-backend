@@ -145,9 +145,36 @@ class DailyCalculationViewSet(viewsets.ModelViewSet):
     serializer_class = DailyCalculationSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        items = list(page) if page is not None else list(queryset)
+
+        cng_bill_map = {}
+        earning_proof_map = {}
+        if items:
+            driver_ids = {c.driver_id for c in items}
+            dates = {c.date for c in items}
+            for cng in CNGExpense.objects.filter(driver_id__in=driver_ids, date__in=dates).exclude(bill_file=''):
+                key = (cng.driver_id, cng.date)
+                if key not in cng_bill_map and cng.bill_file:
+                    cng_bill_map[key] = cng.bill_file.url
+            for earning in DailyEarning.objects.filter(driver_id__in=driver_ids, date__in=dates).exclude(earnings_proof=''):
+                key = (earning.driver_id, earning.date)
+                if key not in earning_proof_map and earning.earnings_proof:
+                    earning_proof_map[key] = earning.earnings_proof.url
+
+        ctx = self.get_serializer_context()
+        ctx['cng_bill_map'] = cng_bill_map
+        ctx['earning_proof_map'] = earning_proof_map
+        serializer = self.get_serializer(items, many=True, context=ctx)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
+
     def get_queryset(self):
         user = self.request.user
-        qs = DailyCalculation.objects.all().select_related('driver__user', 'vehicle')
+        qs = DailyCalculation.objects.all().select_related('driver__user', 'vehicle', 'daily_earning')
         if not user.is_admin:
             qs = qs.filter(driver__user=user)
         

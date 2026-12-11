@@ -53,6 +53,10 @@ class DriverProfile(models.Model):
 
     def save(self, *args, **kwargs):
         super().save(*args, **kwargs)
+        from apps.drivers.models import _driver_profile_syncing
+        if _driver_profile_syncing.get():
+            return
+        token = _driver_profile_syncing.set(True)
         try:
             from apps.drivers.models import Driver as AppDriver
             mode = AppDriver.DriverType.PROFIT_SHARING if self.payment_mode == PaymentModeChoices.REVENUE_SHARING else AppDriver.DriverType.DAILY_RENT
@@ -83,6 +87,8 @@ class DriverProfile(models.Model):
             )
         except Exception:
             pass
+        finally:
+            _driver_profile_syncing.reset(token)
 
     def __str__(self):
         name = self.user.get_full_name() or self.user.username

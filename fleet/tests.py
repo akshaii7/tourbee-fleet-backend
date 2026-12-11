@@ -283,3 +283,131 @@ class DashboardDriverCountTests(TestCase):
         self.assertEqual(resp.data['active_drivers_count'], 3)
         self.assertEqual(resp.data['drivers_50_mode_count'], 2)
         self.assertEqual(resp.data['drivers_rent_mode_count'], 1)
+
+    def test_driver_save_syncs_driver_profile_on_create_and_update_without_recursion(self):
+        from django.contrib.auth import get_user_model
+        from apps.drivers.models import Driver
+        from fleet.models import DriverProfile, PaymentModeChoices
+
+        User = get_user_model()
+        u = User.objects.create_user(username='sync_drv', email='sync_drv@tourbee.in', password='p', role='DRIVER')
+        d = Driver.objects.create(user=u, driver_type=Driver.DriverType.PROFIT_SHARING, license_number='SYNC-1', is_active=True)
+        fp = DriverProfile.objects.get(user=u)
+        self.assertEqual(fp.payment_mode, PaymentModeChoices.REVENUE_SHARING)
+        self.assertTrue(fp.is_active)
+
+        d.driver_type = Driver.DriverType.DAILY_RENT
+        d.is_active = False
+        d.save()
+        fp.refresh_from_db()
+        self.assertEqual(fp.payment_mode, PaymentModeChoices.FIXED_RENT)
+        self.assertFalse(fp.is_active)
+
+    def test_create_driver_api_creates_both_records_updates_dashboard_and_allows_login(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+        from apps.drivers.models import Driver
+        from fleet.models import DriverProfile
+
+        User = get_user_model()
+        admin = User.objects.create_user(username='adm_e2e', email='adm_e2e@tourbee.in', password='p', role='ADMIN')
+        client = APIClient()
+        client.force_authenticate(user=admin)
+
+        before_dash = client.get('/api/fleet/dashboard/').data['active_drivers_count']
+        res = client.post('/api/drivers/', {
+            'username': 'aks_test',
+            'password': 'DriverPass@2026',
+            'first_name': 'Aks',
+            'driver_type': 'PROFIT_SHARING',
+        }, format='json')
+        self.assertEqual(res.status_code, 201)
+
+        u = User.objects.get(username='aks_test')
+        self.assertTrue(Driver.objects.filter(user=u).exists())
+        self.assertTrue(DriverProfile.objects.filter(user=u).exists())
+
+        after_dash = client.get('/api/fleet/dashboard/').data['active_drivers_count']
+        self.assertEqual(after_dash, before_dash + 1)
+
+        anon = APIClient()
+        login_res = anon.post('/api/auth/login/', {'username': 'aks_test', 'password': 'DriverPass@2026'}, format='json')
+        self.assertEqual(login_res.status_code, 200)
+        self.assertIn('access', login_res.data)
+
+        from fleet.models import Vehicle as FleetVehicle
+        veh = FleetVehicle.objects.create(registration_number='KL07TB0001', make='Maruti', model='WagonR', year=2024)
+        drv_client = APIClient()
+        drv_client.credentials(HTTP_AUTHORIZATION=f"Bearer {login_res.data['access']}")
+        sub_res = drv_client.post('/api/fleet/calculations/', {
+            'vehicle': veh.id,
+            'date': '2026-12-11',
+            'A': '2000.00',
+            'B': '500.00',
+            'D': '200.00',
+            'E': '300.00',
+            'F': '0.00',
+        }, format='json')
+        self.assertEqual(sub_res.status_code, 201)
+
+    def test_delete_driver_deactivates_and_preserves_financials(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+        from apps.drivers.models import Driver
+        from fleet.models import DriverProfile, DailyCalculation, Vehicle as FleetVehicle
+
+        User = get_user_model()
+        admin = User.objects.create_user(username='adm_del', email='adm_del@tourbee.in', password='p', role='ADMIN')
+        u = User.objects.create_user(username='drv_del', email='drv_del@tourbee.in', password='DriverPass@2026', role='DRIVER')
+        d = Driver.objects.create(user=u, driver_type=Driver.DriverType.PROFIT_SHARING, license_number='DEL-1', is_active=True)
+        fp = DriverProfile.objects.get(user=u)
+        veh = FleetVehicle.objects.create(registration_number='KL07DEL01', make='Maruti', model='WagonR', year=2024)
+        DailyCalculation.objects.create(driver=fp, vehicle=veh, date='2026-12-10', A=1000, B=200, D=100, E=100, F=0)
+
+        client = APIClient()
+        client.force_authenticate(user=admin)
+        del_res = client.delete(f'/api/drivers/{d.id}/')
+        self.assertEqual(del_res.status_code, 204)
+
+        d.refresh_from_db()
+        fp.refresh_from_db()
+        u.refresh_from_db()
+        self.assertFalse(d.is_active)
+        self.assertFalse(fp.is_active)
+        self.assertFalse(u.is_active)
+
+        dash = client.get('/api/fleet/dashboard/').data
+        self.assertEqual(dash['active_drivers_count'], 0)
+        from decimal import Decimal
+        self.assertEqual(Decimal(dash['total_daily_uber_earnings']), Decimal('1000.00'))
+
+        login_res = APIClient().post('/api/auth/login/', {'username': 'drv_del', 'password': 'DriverPass@2026'}, format='json')
+        self.assertEqual(login_res.status_code, 401)
+
+    def test_reactivate_driver_restores_profile_and_login(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+        from apps.drivers.models import Driver
+        from fleet.models import DriverProfile
+
+        User = get_user_model()
+        admin = User.objects.create_user(username='adm_re', email='adm_re@tourbee.in', password='p', role='ADMIN')
+        u = User.objects.create_user(username='drv_re', email='drv_re@tourbee.in', password='DriverPass@2026', role='DRIVER')
+        d = Driver.objects.create(user=u, driver_type=Driver.DriverType.PROFIT_SHARING, license_number='RE-1', is_active=True)
+
+        client = APIClient()
+        client.force_authenticate(user=admin)
+        self.assertEqual(client.delete(f'/api/drivers/{d.id}/').status_code, 204)
+
+        patch_res = client.patch(f'/api/drivers/{d.id}/', {'is_active': True}, format='json')
+        self.assertEqual(patch_res.status_code, 200)
+
+        d.refresh_from_db()
+        fp = DriverProfile.objects.get(user=u)
+        u.refresh_from_db()
+        self.assertTrue(d.is_active)
+        self.assertTrue(fp.is_active)
+        self.assertTrue(u.is_active)
+
+        login_res = APIClient().post('/api/auth/login/', {'username': 'drv_re', 'password': 'DriverPass@2026'}, format='json')
+        self.assertEqual(login_res.status_code, 200)

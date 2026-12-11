@@ -124,6 +124,10 @@ DATABASES['default']['CONN_HEALTH_CHECKS'] = True
 if 'OPTIONS' in DATABASES['default'] and 'options' in DATABASES['default']['OPTIONS']:
     DATABASES['default']['OPTIONS'].pop('options', None)
 
+if 'postgresql' in DATABASES['default'].get('ENGINE', ''):
+    DATABASES['default'].setdefault('OPTIONS', {})
+    DATABASES['default']['OPTIONS'].setdefault('connect_timeout', 10)
+
 
 # Custom User Model
 AUTH_USER_MODEL = 'accounts.User'
