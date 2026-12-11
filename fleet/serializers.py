@@ -67,7 +67,7 @@ class DailyCalculationSerializer(serializers.ModelSerializer):
     driver_name = serializers.CharField(source='driver.user.get_full_name', read_only=True)
     driver_phone = serializers.CharField(source='driver.phone', read_only=True)
     vehicle_reg = serializers.CharField(source='vehicle.registration_number', read_only=True)
-    remaining_payment = serializers.DecimalField(source='remaining_company_payment', max_digits=12, decimal_places=2, read_only=True)
+    remaining_payment = serializers.SerializerMethodField()
     
     # Descriptive aliases for 50% profit-sharing calculation
     total_uber_earnings = serializers.DecimalField(source='A', max_digits=12, decimal_places=2, required=False)
@@ -84,6 +84,19 @@ class DailyCalculationSerializer(serializers.ModelSerializer):
 
     cng_bill_url = serializers.SerializerMethodField()
     uber_screenshot_url = serializers.SerializerMethodField()
+
+    def get_remaining_payment(self, obj):
+        from decimal import Decimal
+        from .models import PaymentStatusChoices
+        if obj.status == PaymentStatusChoices.PAID:
+            return '0.00'
+        paid_map = self.context.get('paid_company_map')
+        if paid_map is not None:
+            paid = paid_map.get(obj.id, Decimal('0.00'))
+            val = max(Decimal('0.00'), obj.J - paid)
+        else:
+            val = obj.remaining_company_payment
+        return f"{val:.2f}"
 
     def get_rent_due(self, obj):
         if obj.payment_mode == 'FIXED_RENT':

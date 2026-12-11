@@ -453,9 +453,10 @@ class FinancialReportsView(APIView):
         seen_regs = set()
         all_vehicles = []
 
+        fleet_vehicles = list(FleetVehicle.objects.only('id', 'registration_number', 'make', 'model'))
         fleet_vehicles_by_reg = {
             fv.registration_number: fv.id
-            for fv in FleetVehicle.objects.only('id', 'registration_number')
+            for fv in fleet_vehicles
         }
 
         for v in Vehicle.objects.only('id', 'registration_number', 'make', 'model'):
@@ -468,7 +469,7 @@ class FinancialReportsView(APIView):
                     'apps_vehicle_id': v.id,
                     'fleet_vehicle_id': fleet_vehicles_by_reg.get(v.registration_number)
                 })
-        for fv in FleetVehicle.objects.only('id', 'registration_number', 'make', 'model'):
+        for fv in fleet_vehicles:
             if fv.registration_number not in seen_regs:
                 seen_regs.add(fv.registration_number)
                 all_vehicles.append({

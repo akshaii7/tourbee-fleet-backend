@@ -411,3 +411,88 @@ class DashboardDriverCountTests(TestCase):
 
         login_res = APIClient().post('/api/auth/login/', {'username': 'drv_re', 'password': 'DriverPass@2026'}, format='json')
         self.assertEqual(login_res.status_code, 200)
+
+
+class OptimizationVerificationTests(TestCase):
+    def test_paid_company_map_matches_fallback_json_and_constant_queries(self):
+        from datetime import date, timedelta
+        from decimal import Decimal
+        from django.contrib.auth import get_user_model
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from rest_framework.test import APIClient, APIRequestFactory
+        from apps.drivers.models import Driver
+        from fleet.models import (
+            CompanyPayment, DailyCalculation, DriverProfile,
+            PaymentModeChoices, PaymentStatusChoices, Vehicle as FleetVehicle,
+        )
+        from fleet.serializers import DailyCalculationSerializer
+        from fleet.views import _build_daily_calc_context
+
+        User = get_user_model()
+        admin = User.objects.create_user(username='adm_opt', email='adm_opt@tourbee.in', password='p', role='ADMIN')
+        u = User.objects.create_user(username='drv_opt', email='drv_opt@tourbee.in', password='p', role='DRIVER')
+        Driver.objects.create(user=u, driver_type=Driver.DriverType.PROFIT_SHARING, license_number='OPT-1', is_active=True)
+        fp = DriverProfile.objects.get(user=u)
+        veh = FleetVehicle.objects.create(registration_number='KL07OPT01', make='Maruti', model='WagonR', year=2024)
+
+        # Create 4 scenarios: PAID, PENDING unpaid, PENDING with multiple partial payments, and J=0
+        c_paid = DailyCalculation.objects.create(
+            driver=fp, vehicle=veh, date=date(2026, 12, 1), A=1000, B=200, D=100, E=100, F=0,
+            status=PaymentStatusChoices.PAID,
+        )
+        c_unpaid = DailyCalculation.objects.create(
+            driver=fp, vehicle=veh, date=date(2026, 12, 2), A=1000, B=200, D=100, E=100, F=0,
+            status=PaymentStatusChoices.PENDING,
+        )
+        c_partial = DailyCalculation.objects.create(
+            driver=fp, vehicle=veh, date=date(2026, 12, 3), A=1000, B=200, D=100, E=100, F=0,
+            status=PaymentStatusChoices.PENDING,
+        )
+        CompanyPayment.objects.create(
+            driver=fp, vehicle=veh, daily_calculation=c_partial,
+            amount=Decimal('50.00'), date=date(2026, 12, 3), status=PaymentStatusChoices.PAID,
+        )
+        CompanyPayment.objects.create(
+            driver=fp, vehicle=veh, daily_calculation=c_partial,
+            amount=Decimal('25.00'), date=date(2026, 12, 3), status=PaymentStatusChoices.PAID,
+        )
+        c_zero = DailyCalculation.objects.create(
+            driver=fp, vehicle=veh, date=date(2026, 12, 4), A=0, B=0, D=0, E=0, F=0,
+            status=PaymentStatusChoices.PENDING,
+        )
+
+        # Verify exact JSON parity between batched context and fallback (no context)
+        items = [c_paid, c_unpaid, c_partial, c_zero]
+        req = APIRequestFactory().get('/api/fleet/calculations/')
+        batch_ctx = _build_daily_calc_context(items)
+        batch_ctx['request'] = req
+        batched_json = DailyCalculationSerializer(items, many=True, context=batch_ctx).data
+        fallback_json = DailyCalculationSerializer(items, many=True, context={'request': req}).data
+        self.assertEqual(batched_json, fallback_json)
+        self.assertEqual(batched_json[0]['remaining_payment'], '0.00')
+        self.assertEqual(batched_json[2]['remaining_payment'], f"{max(Decimal('0.00'), c_partial.J - Decimal('75.00')):.2f}")
+        self.assertEqual(batched_json[3]['remaining_payment'], '0.00')
+
+        # Add 21 more rows (25 total) and verify query counts stay constant
+        for i in range(5, 26):
+            DailyCalculation.objects.create(
+                driver=fp, vehicle=veh, date=date(2026, 11, 1) + timedelta(days=i),
+                A=1000, B=500, D=100, E=100, F=0, status=PaymentStatusChoices.PENDING,
+            )
+
+        client = APIClient()
+        # Verify GZipMiddleware does not break 401 auth
+        unauth = client.get('/api/fleet/dashboard/', HTTP_ACCEPT_ENCODING='gzip')
+        self.assertEqual(unauth.status_code, 401)
+
+        client.force_authenticate(user=admin)
+        with CaptureQueriesContext(connection) as ctx_dash:
+            r_dash = client.get('/api/fleet/dashboard/', HTTP_ACCEPT_ENCODING='gzip')
+        self.assertEqual(r_dash.status_code, 200)
+        self.assertEqual(len(ctx_dash), 7)
+
+        with CaptureQueriesContext(connection) as ctx_calc:
+            r_calc = client.get('/api/fleet/calculations/', HTTP_ACCEPT_ENCODING='gzip')
+        self.assertEqual(r_calc.status_code, 200)
+        self.assertEqual(len(ctx_calc), 5)

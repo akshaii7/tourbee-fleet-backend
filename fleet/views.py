@@ -141,6 +141,37 @@ def live_calculate(request):
     res['rent_due'] = '0.00'
     return Response(res)
 
+def _build_daily_calc_context(items):
+    """Batch-fetch proof URLs and paid CompanyPayment sums for a list of DailyCalculation rows."""
+    cng_bill_map = {}
+    earning_proof_map = {}
+    paid_company_map = {}
+    if items:
+        driver_ids = {c.driver_id for c in items}
+        dates = {c.date for c in items}
+        for cng in CNGExpense.objects.filter(driver_id__in=driver_ids, date__in=dates).exclude(bill_file=''):
+            key = (cng.driver_id, cng.date)
+            if key not in cng_bill_map and cng.bill_file:
+                cng_bill_map[key] = cng.bill_file.url
+        for earning in DailyEarning.objects.filter(driver_id__in=driver_ids, date__in=dates).exclude(earnings_proof=''):
+            key = (earning.driver_id, earning.date)
+            if key not in earning_proof_map and earning.earnings_proof:
+                earning_proof_map[key] = earning.earnings_proof.url
+        pending_ids = [c.id for c in items if c.status != PaymentStatusChoices.PAID]
+        if pending_ids:
+            for row in (
+                CompanyPayment.objects.filter(daily_calculation_id__in=pending_ids, status=PaymentStatusChoices.PAID)
+                .values('daily_calculation_id')
+                .annotate(paid=Sum('amount'))
+            ):
+                paid_company_map[row['daily_calculation_id']] = row['paid'] or Decimal('0.00')
+    return {
+        'cng_bill_map': cng_bill_map,
+        'earning_proof_map': earning_proof_map,
+        'paid_company_map': paid_company_map,
+    }
+
+
 class DailyCalculationViewSet(viewsets.ModelViewSet):
     serializer_class = DailyCalculationSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -150,23 +181,8 @@ class DailyCalculationViewSet(viewsets.ModelViewSet):
         page = self.paginate_queryset(queryset)
         items = list(page) if page is not None else list(queryset)
 
-        cng_bill_map = {}
-        earning_proof_map = {}
-        if items:
-            driver_ids = {c.driver_id for c in items}
-            dates = {c.date for c in items}
-            for cng in CNGExpense.objects.filter(driver_id__in=driver_ids, date__in=dates).exclude(bill_file=''):
-                key = (cng.driver_id, cng.date)
-                if key not in cng_bill_map and cng.bill_file:
-                    cng_bill_map[key] = cng.bill_file.url
-            for earning in DailyEarning.objects.filter(driver_id__in=driver_ids, date__in=dates).exclude(earnings_proof=''):
-                key = (earning.driver_id, earning.date)
-                if key not in earning_proof_map and earning.earnings_proof:
-                    earning_proof_map[key] = earning.earnings_proof.url
-
         ctx = self.get_serializer_context()
-        ctx['cng_bill_map'] = cng_bill_map
-        ctx['earning_proof_map'] = earning_proof_map
+        ctx.update(_build_daily_calc_context(items))
         serializer = self.get_serializer(items, many=True, context=ctx)
         if page is not None:
             return self.get_paginated_response(serializer.data)
@@ -933,24 +949,13 @@ def fleet_dashboard(request):
         from django.test.utils import CaptureQueriesContext as _CQC
         _t_ser_start = _time.perf_counter()
         recent_qs = list(calcs.order_by('-date', '-created_at')[:20])
-        cng_bill_map = {}
-        earning_proof_map = {}
-        if recent_qs:
-            driver_ids = {c.driver_id for c in recent_qs}
-            dates = {c.date for c in recent_qs}
-            for cng in CNGExpense.objects.filter(driver_id__in=driver_ids, date__in=dates).exclude(bill_file=''):
-                key = (cng.driver_id, cng.date)
-                if key not in cng_bill_map and cng.bill_file:
-                    cng_bill_map[key] = cng.bill_file.url
-            for earning in DailyEarning.objects.filter(driver_id__in=driver_ids, date__in=dates).exclude(earnings_proof=''):
-                key = (earning.driver_id, earning.date)
-                if key not in earning_proof_map and earning.earnings_proof:
-                    earning_proof_map[key] = earning.earnings_proof.url
+        batch_ctx = _build_daily_calc_context(recent_qs)
+        batch_ctx['request'] = request
 
         recent_submissions = DailyCalculationSerializer(
             recent_qs,
             many=True,
-            context={'request': request, 'cng_bill_map': cng_bill_map, 'earning_proof_map': earning_proof_map},
+            context=batch_ctx,
         ).data
         _ser_ms = (_time.perf_counter() - _t_ser_start) * 1000
 
