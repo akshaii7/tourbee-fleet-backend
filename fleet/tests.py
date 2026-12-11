@@ -251,3 +251,35 @@ class SerializerIdTranslationTests(TestCase):
         with self.assertRaises(DRFValidationError) as ctx:
             s.to_internal_value({'vehicle': 999999})
         self.assertIn('vehicle', ctx.exception.detail)
+
+
+class DashboardDriverCountTests(TestCase):
+    def test_dashboard_counts_all_3_active_drivers_and_excludes_inactive(self):
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIRequestFactory, force_authenticate
+        from apps.drivers.models import Driver
+        from fleet.models import DriverProfile
+        from fleet.views import fleet_dashboard
+
+        User = get_user_model()
+        admin = User.objects.create_user(username='adm_cnt', email='adm_cnt@tourbee.in', password='p', role='ADMIN')
+        u1 = User.objects.create_user(username='d1', email='d1@tourbee.in', password='p', role='DRIVER')
+        u2 = User.objects.create_user(username='d2', email='d2@tourbee.in', password='p', role='DRIVER')
+        u3 = User.objects.create_user(username='d3', email='d3@tourbee.in', password='p', role='DRIVER')
+        u4 = User.objects.create_user(username='d4', email='d4@tourbee.in', password='p', role='DRIVER')
+
+        Driver.objects.create(user=u1, driver_type=Driver.DriverType.PROFIT_SHARING, license_number='L1', is_active=True)
+        Driver.objects.create(user=u2, driver_type=Driver.DriverType.DAILY_RENT, license_number='L2', is_active=True)
+        d3 = Driver.objects.create(user=u3, driver_type=Driver.DriverType.PROFIT_SHARING, license_number='L3', is_active=True)
+        Driver.objects.create(user=u4, driver_type=Driver.DriverType.PROFIT_SHARING, license_number='L4', is_active=False)
+
+        # Simulate out-of-sync DriverProfile (missing 3rd driver)
+        DriverProfile.objects.filter(user=d3.user).delete()
+
+        req = APIRequestFactory().get('/api/fleet/dashboard/')
+        force_authenticate(req, user=admin)
+        resp = fleet_dashboard(req)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data['active_drivers_count'], 3)
+        self.assertEqual(resp.data['drivers_50_mode_count'], 2)
+        self.assertEqual(resp.data['drivers_rent_mode_count'], 1)

@@ -12,6 +12,20 @@ User = get_user_model()
 class CustomTokenObtainPairView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
 
+    def post(self, request, *args, **kwargs):
+        import time, logging
+        from django.db import connection
+        t0 = time.perf_counter()
+        connection.ensure_connection()
+        t_db = (time.perf_counter() - t0) * 1000
+        resp = super().post(request, *args, **kwargs)
+        t_total = (time.perf_counter() - t0) * 1000
+        logging.getLogger('tourbee.perf').info(
+            'login_timing db_conn_ms=%.2f total_ms=%.2f status=%s',
+            t_db, t_total, resp.status_code,
+        )
+        return resp
+
 from rest_framework.views import APIView
 
 class SetupAdminView(APIView):

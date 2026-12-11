@@ -1,4 +1,5 @@
 import uuid
+from django.db import transaction
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
 from .models import Driver
@@ -77,34 +78,42 @@ class DriverCreateUpdateSerializer(serializers.ModelSerializer):
         return candidate
 
     def create(self, validated_data):
-        username = validated_data.pop('username', None)
-        email = validated_data.pop('email', None)
+        username = (validated_data.pop('username', None) or '').strip()
+        email = (validated_data.pop('email', None) or '').strip()
         first_name = validated_data.pop('first_name', '')
         last_name = validated_data.pop('last_name', '')
         password = validated_data.pop('password', 'Driver@2026')
         phone_number = validated_data.pop('phone_number', '')
 
-        if 'user' not in validated_data and username:
-            # Auto-generate email if not provided
-            safe_email = email.strip() if email and email.strip() else f"{username.replace(' ', '_')}_{uuid.uuid4().hex[:6]}@tourbee.in"
-            user = User.objects.create_user(
-                username=username,
-                email=safe_email,
-                first_name=first_name or '',
-                last_name=last_name or '',
-                role=User.Role.DRIVER,
-                phone_number=phone_number or None
-            )
-            user.set_password(password or 'Driver@2026')
-            user.save()
-            validated_data['user'] = user
+        if 'user' not in validated_data:
+            if not username:
+                raise serializers.ValidationError({'username': 'Username is required.'})
+            if User.objects.filter(username=username).exists():
+                raise serializers.ValidationError({'username': 'A user with this username already exists.'})
+            safe_email = email if email else f"{username.replace(' ', '_')}_{uuid.uuid4().hex[:6]}@tourbee.in"
+            if User.objects.filter(email=safe_email).exists():
+                raise serializers.ValidationError({'email': 'A user with this email already exists.'})
 
-        # Auto-generate license_number if missing or blank
-        license_num = validated_data.get('license_number', '')
-        if not license_num or not str(license_num).strip():
-            validated_data['license_number'] = self._get_unique_license(username)
+        with transaction.atomic():
+            if 'user' not in validated_data:
+                user = User.objects.create_user(
+                    username=username,
+                    email=safe_email,
+                    first_name=first_name or '',
+                    last_name=last_name or '',
+                    role=User.Role.DRIVER,
+                    phone_number=phone_number or None
+                )
+                user.set_password(password or 'Driver@2026')
+                user.save()
+                validated_data['user'] = user
 
-        return super().create(validated_data)
+            # Auto-generate license_number if missing or blank
+            license_num = validated_data.get('license_number', '')
+            if not license_num or not str(license_num).strip():
+                validated_data['license_number'] = self._get_unique_license(username)
+
+            return super().create(validated_data)
 
     def update(self, instance, validated_data):
         email = validated_data.pop('email', None)

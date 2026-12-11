@@ -105,6 +105,10 @@ class DailyCalculationSerializer(serializers.ModelSerializer):
         if obj.cng_bill_file:
             return self._make_absolute(obj.cng_bill_file.url)
         # Fallback to related CNGExpense on same date/driver if exists
+        cng_bill_map = self.context.get('cng_bill_map')
+        if cng_bill_map is not None:
+            url = cng_bill_map.get((obj.driver_id, obj.date))
+            return self._make_absolute(url) if url else None
         try:
             from .models import CNGExpense
             cng = CNGExpense.objects.filter(driver=obj.driver, date=obj.date).exclude(bill_file='').first()
@@ -121,6 +125,10 @@ class DailyCalculationSerializer(serializers.ModelSerializer):
         try:
             if obj.daily_earning and obj.daily_earning.earnings_proof:
                 return self._make_absolute(obj.daily_earning.earnings_proof.url)
+            earning_proof_map = self.context.get('earning_proof_map')
+            if earning_proof_map is not None:
+                url = earning_proof_map.get((obj.driver_id, obj.date))
+                return self._make_absolute(url) if url else None
             from .models import DailyEarning
             earning = DailyEarning.objects.filter(driver=obj.driver, date=obj.date).exclude(earnings_proof='').first()
             if earning and earning.earnings_proof:

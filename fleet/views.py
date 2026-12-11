@@ -843,18 +843,19 @@ def fleet_dashboard(request):
     today = timezone.localdate()
 
     if user.is_admin:
-        # Active driver counts in single query
-        driver_stats = DriverProfile.objects.filter(is_active=True).aggregate(
+        # Active driver counts from authoritative apps.drivers.models.Driver
+        from apps.drivers.models import Driver as AppDriver
+        driver_stats = AppDriver.objects.filter(is_active=True).aggregate(
             active=Count('id'),
-            mode_50=Count(Case(When(payment_mode=PaymentModeChoices.REVENUE_SHARING, then=1))),
-            mode_rent=Count(Case(When(payment_mode=PaymentModeChoices.FIXED_RENT, then=1))),
+            mode_50=Count(Case(When(driver_type=AppDriver.DriverType.PROFIT_SHARING, then=1))),
+            mode_rent=Count(Case(When(driver_type=AppDriver.DriverType.DAILY_RENT, then=1))),
         )
         active_drivers = driver_stats['active'] or 0
         drivers_50_mode = driver_stats['mode_50'] or 0
         drivers_rent_mode = driver_stats['mode_rent'] or 0
 
         # Build filtered queryset for calculations
-        calcs = DailyCalculation.objects.all().select_related('driver__user', 'vehicle')
+        calcs = DailyCalculation.objects.all().select_related('driver__user', 'vehicle', 'daily_earning')
         
         date_param = request.query_params.get('date')
         if date_param:
@@ -899,15 +900,39 @@ def fleet_dashboard(request):
         total_fixed_rent_paid = agg_calcs['total_fixed_rent_paid'] or Decimal('0.00')
         total_payments_received = total_gpay_paid + total_fixed_rent_paid
 
-        # Recent driver submissions
-        recent_submissions = DailyCalculationSerializer(calcs.order_by('-date', '-created_at')[:20], many=True, context={'request': request}).data
+        # Recent driver submissions (prefetched fallback proof URLs to avoid N+1 queries)
+        import time as _time, json as _json, logging as _logging
+        from django.db import connection as _conn
+        from django.test.utils import CaptureQueriesContext as _CQC
+        _t_ser_start = _time.perf_counter()
+        recent_qs = list(calcs.order_by('-date', '-created_at')[:20])
+        cng_bill_map = {}
+        earning_proof_map = {}
+        if recent_qs:
+            driver_ids = {c.driver_id for c in recent_qs}
+            dates = {c.date for c in recent_qs}
+            for cng in CNGExpense.objects.filter(driver_id__in=driver_ids, date__in=dates).exclude(bill_file=''):
+                key = (cng.driver_id, cng.date)
+                if key not in cng_bill_map and cng.bill_file:
+                    cng_bill_map[key] = cng.bill_file.url
+            for earning in DailyEarning.objects.filter(driver_id__in=driver_ids, date__in=dates).exclude(earnings_proof=''):
+                key = (earning.driver_id, earning.date)
+                if key not in earning_proof_map and earning.earnings_proof:
+                    earning_proof_map[key] = earning.earnings_proof.url
+
+        recent_submissions = DailyCalculationSerializer(
+            recent_qs,
+            many=True,
+            context={'request': request, 'cng_bill_map': cng_bill_map, 'earning_proof_map': earning_proof_map},
+        ).data
+        _ser_ms = (_time.perf_counter() - _t_ser_start) * 1000
 
         # Salary Payments made to drivers
         salary_paid_agg = SalaryPayment.objects.aggregate(total=Sum('amount'))['total'] or Decimal('0.00')
         total_salary_paid = salary_paid_agg
         total_salary_balance = max(Decimal('0.00'), total_driver_salaries - total_salary_paid)
 
-        return Response({
+        payload = {
             'role': 'ADMIN',
             'active_drivers_count': active_drivers,
             'drivers_50_mode_count': drivers_50_mode,
@@ -923,7 +948,13 @@ def fleet_dashboard(request):
             'total_fixed_rent_paid': str(total_fixed_rent_paid),
             'total_payments_received': str(total_payments_received),
             'recent_submissions': recent_submissions,
-        })
+        }
+        _logging.getLogger('tourbee.perf').info(
+            'fleet_dashboard ser_ms=%.2f key_bytes=%s',
+            _ser_ms,
+            {k: len(_json.dumps(v)) for k, v in payload.items()},
+        )
+        return Response(payload)
     else:
         # Driver Dashboard: driver can only see their own information
         profile = DriverProfile.objects.filter(user=user).first()
