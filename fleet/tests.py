@@ -496,3 +496,67 @@ class OptimizationVerificationTests(TestCase):
             r_calc = client.get('/api/fleet/calculations/', HTTP_ACCEPT_ENCODING='gzip')
         self.assertEqual(r_calc.status_code, 200)
         self.assertEqual(len(ctx_calc), 5)
+
+
+class DashboardSubmissionsFilterTests(TestCase):
+    def test_recent_submissions_driver_and_date_filters(self):
+        from datetime import date
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+        from apps.drivers.models import Driver
+        from fleet.models import DailyCalculation, DriverProfile, Vehicle as FleetVehicle
+
+        User = get_user_model()
+        admin = User.objects.create_user(username='adm_flt', email='adm_flt@tourbee.in', password='p', role='ADMIN')
+        u_extra = User.objects.create_user(username='drv_extra', email='drv_extra@tourbee.in', password='p', role='DRIVER')
+        # Create an orphan DriverProfile first so Driver.id != DriverProfile.id
+        DriverProfile.objects.create(user=u_extra, license_number='ORPH-FLT')
+
+        u1 = User.objects.create_user(username='drv_flt1', email='drv_flt1@tourbee.in', password='p', role='DRIVER')
+        u2 = User.objects.create_user(username='drv_flt2', email='drv_flt2@tourbee.in', password='p', role='DRIVER')
+        u3 = User.objects.create_user(username='drv_flt3', email='drv_flt3@tourbee.in', password='p', role='DRIVER')
+        d1 = Driver.objects.create(user=u1, driver_type=Driver.DriverType.PROFIT_SHARING, license_number='FLT-1', is_active=True)
+        d2 = Driver.objects.create(user=u2, driver_type=Driver.DriverType.DAILY_RENT, license_number='FLT-2', is_active=True)
+        d3 = Driver.objects.create(user=u3, driver_type=Driver.DriverType.PROFIT_SHARING, license_number='FLT-3', is_active=True)
+        fp1 = DriverProfile.objects.get(user=u1)
+        fp2 = DriverProfile.objects.get(user=u2)
+        fp3 = DriverProfile.objects.get(user=u3)
+        self.assertNotEqual(d1.id, fp1.id)
+
+        veh = FleetVehicle.objects.create(registration_number='KL07FLT01', make='Maruti', model='WagonR', year=2024)
+        DailyCalculation.objects.create(driver=fp1, vehicle=veh, date=date(2026, 11, 1), A=1000, B=500, D=100, E=100, F=0)
+        DailyCalculation.objects.create(driver=fp1, vehicle=veh, date=date(2026, 12, 1), A=1200, B=600, D=100, E=100, F=0)
+        DailyCalculation.objects.create(driver=fp2, vehicle=veh, date=date(2026, 12, 1), A=800, B=400, D=100, E=100, F=0)
+        DailyCalculation.objects.create(driver=fp3, vehicle=veh, date=date(2026, 10, 15), A=900, B=300, D=100, E=100, F=0)
+
+        client = APIClient()
+        client.force_authenticate(user=admin)
+
+        # 1. All Drivers + All Dates
+        r_all = client.get('/api/fleet/dashboard/')
+        self.assertEqual(len(r_all.data['recent_submissions']), 4)
+
+        # 2. Each of 3 individual drivers (passing Driver.id) + All Dates
+        r_d1_all = client.get(f'/api/fleet/dashboard/?driver={d1.id}')
+        self.assertEqual(len(r_d1_all.data['recent_submissions']), 2)
+        self.assertTrue(all(s['driver'] == fp1.id for s in r_d1_all.data['recent_submissions']))
+
+        r_d2_all = client.get(f'/api/fleet/dashboard/?driver={d2.id}')
+        self.assertEqual(len(r_d2_all.data['recent_submissions']), 1)
+        self.assertEqual(r_d2_all.data['recent_submissions'][0]['driver'], fp2.id)
+
+        r_d3_all = client.get(f'/api/fleet/dashboard/?driver={d3.id}')
+        self.assertEqual(len(r_d3_all.data['recent_submissions']), 1)
+        self.assertEqual(r_d3_all.data['recent_submissions'][0]['driver'], fp3.id)
+
+        # 3. One Driver + One Date
+        r_d1_date = client.get(f'/api/fleet/dashboard/?driver={d1.id}&date=2026-12-01')
+        self.assertEqual(len(r_d1_date.data['recent_submissions']), 1)
+
+        # 4. All Drivers + One Date
+        r_all_date = client.get('/api/fleet/dashboard/?date=2026-12-01')
+        self.assertEqual(len(r_all_date.data['recent_submissions']), 2)
+
+        # 5. Reset Filters
+        r_reset = client.get('/api/fleet/dashboard/')
+        self.assertEqual(len(r_reset.data['recent_submissions']), 4)

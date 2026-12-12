@@ -906,7 +906,14 @@ def fleet_dashboard(request):
         
         driver_param = request.query_params.get('driver')
         if driver_param:
-            calcs = calcs.filter(driver_id=driver_param)
+            if str(driver_param).isdigit():
+                app_user_id = AppDriver.objects.filter(id=int(driver_param)).values_list('user_id', flat=True).first()
+                if app_user_id is not None:
+                    calcs = calcs.filter(driver__user_id=app_user_id)
+                else:
+                    calcs = calcs.filter(driver_id=int(driver_param))
+            else:
+                calcs = calcs.filter(driver__user__username__iexact=driver_param)
         
         vehicle_param = request.query_params.get('vehicle')
         if vehicle_param:
@@ -948,7 +955,8 @@ def fleet_dashboard(request):
         from django.db import connection as _conn
         from django.test.utils import CaptureQueriesContext as _CQC
         _t_ser_start = _time.perf_counter()
-        recent_qs = list(calcs.order_by('-date', '-created_at')[:20])
+        ordered_calcs = calcs.order_by('-date', '-created_at')
+        recent_qs = list(ordered_calcs if (driver_param or date_param) else ordered_calcs[:20])
         batch_ctx = _build_daily_calc_context(recent_qs)
         batch_ctx['request'] = request
 
