@@ -50,3 +50,13 @@ class DriverLeave(models.Model):
 
     def __str__(self):
         return f"Leave({self.driver_id}, {self.leave_date}, {self.status})"
+
+
+def has_active_leave_for_user(user_id, target_date):
+    if not user_id or not target_date:
+        return False
+    return DriverLeave.objects.filter(
+        driver__user_id=user_id,
+        leave_date=target_date,
+        status=DriverLeave.Status.ACTIVE,
+    ).exists()

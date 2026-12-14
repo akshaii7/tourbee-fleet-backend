@@ -69,6 +69,19 @@ class DriverLeaveListCreateView(APIView):
         serializer.is_valid(raise_exception=True)
         try:
             with transaction.atomic():
+                from fleet.models import DailyCalculation, DriverProfile, PaymentModeChoices
+                driver_obj = serializer.validated_data['driver']
+                leave_date = serializer.validated_data['leave_date']
+                DriverProfile.objects.select_for_update().filter(user_id=driver_obj.user_id).first()
+                if DailyCalculation.objects.filter(
+                    driver__user_id=driver_obj.user_id,
+                    date=leave_date,
+                    payment_mode=PaymentModeChoices.REVENUE_SHARING,
+                ).exists():
+                    return Response(
+                        {'non_field_errors': ['A 50% daily submission already exists for this driver on this date.']},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
                 leave = serializer.save(created_by=request.user, status=DriverLeave.Status.ACTIVE)
         except IntegrityError:
             return Response(

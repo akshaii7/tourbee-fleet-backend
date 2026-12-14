@@ -108,3 +108,82 @@ class DriverLeaveTests(TestCase):
         req.user = self.admin
         self.assertFalse(ma.has_delete_permission(req))
         self.assertNotIn('delete_selected', ma.get_actions(req))
+
+
+class LeaveBlocksSubmissionTests(TestCase):
+    def setUp(self):
+        from fleet.models import DriverProfile, Vehicle as FleetVehicle
+        self.admin = User.objects.create_user(username='lb_admin', email='lb_admin@tourbee.in', password='p', role='ADMIN', is_staff=True)
+        self.u1 = User.objects.create_user(username='lb_drv1', email='lb_drv1@tourbee.in', password='p', role='DRIVER')
+        self.d1 = Driver.objects.create(user=self.u1, driver_type=Driver.DriverType.PROFIT_SHARING, license_number='LB-1', is_active=True)
+        self.fp1 = DriverProfile.objects.get(user=self.u1)
+        self.veh = FleetVehicle.objects.create(registration_number='KL07LB01', make='Maruti', model='WagonR', year=2024)
+        self.admin_client = APIClient()
+        self.admin_client.force_authenticate(user=self.admin)
+        self.drv_client = APIClient()
+        self.drv_client.force_authenticate(user=self.u1)
+
+    def test_50_submission_blocked_on_active_leave_for_driver_and_admin(self):
+        DriverLeave.objects.create(driver=self.d1, leave_date=date(2026, 12, 18), reason='Secret medical reason', status=DriverLeave.Status.ACTIVE)
+        payload = {'vehicle': self.veh.id, 'date': '2026-12-18', 'A': '1000.00', 'B': '200.00', 'D': '100.00', 'E': '100.00', 'F': '0.00'}
+
+        r_drv = self.drv_client.post('/api/fleet/calculations/', payload, format='json')
+        self.assertEqual(r_drv.status_code, 400)
+        self.assertIn('Driver is on leave on this date. Cancel the leave to submit.', str(r_drv.data))
+        self.assertNotIn('Secret medical reason', str(r_drv.data))
+
+        r_adm = self.admin_client.post('/api/fleet/calculations/', {**payload, 'driver': self.fp1.id}, format='json')
+        self.assertEqual(r_adm.status_code, 400)
+
+        # Fixed Daily Rent is NOT blocked
+        r_rent = self.admin_client.post('/api/fleet/calculations/', {
+            'driver': self.fp1.id, 'vehicle': self.veh.id, 'date': '2026-12-18',
+            'payment_mode': 'FIXED_RENT', 'working_day_type': 'FULL_DAY',
+        }, format='json')
+        self.assertEqual(r_rent.status_code, 201)
+
+    def test_cancelled_leave_allows_submission_and_normal_submission_works(self):
+        lv = DriverLeave.objects.create(driver=self.d1, leave_date=date(2026, 12, 19), status=DriverLeave.Status.CANCELLED)
+        r = self.drv_client.post('/api/fleet/calculations/', {
+            'vehicle': self.veh.id, 'date': '2026-12-19', 'A': '1000.00', 'B': '200.00', 'D': '100.00', 'E': '100.00', 'F': '0.00',
+        }, format='json')
+        self.assertEqual(r.status_code, 201)
+
+    def test_update_date_onto_leave_blocked_but_amount_edit_on_leave_date_allowed(self):
+        from fleet.models import DailyCalculation, PaymentModeChoices
+        DriverLeave.objects.create(driver=self.d1, leave_date=date(2026, 12, 20), status=DriverLeave.Status.ACTIVE)
+        calc = DailyCalculation.objects.create(
+            driver=self.fp1, vehicle=self.veh, date=date(2026, 12, 21),
+            payment_mode=PaymentModeChoices.REVENUE_SHARING, A=1000, B=200, D=100, E=100, F=0,
+        )
+        # Moving date onto leave date -> 400
+        r_move = self.admin_client.patch(f'/api/fleet/calculations/{calc.id}/', {'date': '2026-12-20'}, format='json')
+        self.assertEqual(r_move.status_code, 400)
+
+        # Existing submission already on leave date -> editing A still works (200)
+        calc_on_leave = DailyCalculation.objects.create(
+            driver=self.fp1, vehicle=self.veh, date=date(2026, 12, 20),
+            payment_mode=PaymentModeChoices.REVENUE_SHARING, A=1000, B=200, D=100, E=100, F=0,
+        )
+        r_edit = self.admin_client.patch(f'/api/fleet/calculations/{calc_on_leave.id}/', {'A': '1500.00'}, format='json')
+        self.assertEqual(r_edit.status_code, 200)
+
+    def test_marking_leave_on_existing_50_submission_returns_400(self):
+        from fleet.models import DailyCalculation, PaymentModeChoices
+        DailyCalculation.objects.create(
+            driver=self.fp1, vehicle=self.veh, date=date(2026, 12, 22),
+            payment_mode=PaymentModeChoices.REVENUE_SHARING, A=1000, B=200, D=100, E=100, F=0,
+        )
+        r = self.admin_client.post('/api/leaves/', {'driver': self.d1.id, 'leave_date': '2026-12-22'}, format='json')
+        self.assertEqual(r.status_code, 400)
+
+    def test_django_admin_form_validation(self):
+        from fleet.admin import DailyCalculationAdminForm
+        DriverLeave.objects.create(driver=self.d1, leave_date=date(2026, 12, 23), status=DriverLeave.Status.ACTIVE)
+        form = DailyCalculationAdminForm(data={
+            'driver': self.fp1.id, 'vehicle': self.veh.id, 'date': '2026-12-23',
+            'payment_mode': 'REVENUE_SHARING', 'working_day_type': 'FULL_DAY',
+            'A': '1000.00', 'B': '200.00', 'D': '100.00', 'E': '100.00', 'F': '0.00', 'status': 'PENDING',
+        })
+        self.assertFalse(form.is_valid())
+        self.assertIn('Driver is on leave on this date. Cancel the leave to submit.', str(form.errors))

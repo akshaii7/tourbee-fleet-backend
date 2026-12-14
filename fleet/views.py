@@ -282,7 +282,19 @@ class DailyCalculationViewSet(viewsets.ModelViewSet):
         if 'uber_screenshot_file' in self.request.FILES:
             extra['uber_screenshot_file'] = self.request.FILES['uber_screenshot_file']
 
-        instance = serializer.save(**extra)
+        from django.db import transaction
+        effective_mode = extra.get('payment_mode') or serializer.validated_data.get('payment_mode') or (
+            driver_val.payment_mode if driver_val else None
+        )
+        with transaction.atomic():
+            if driver_val:
+                DriverProfile.objects.select_for_update().filter(pk=driver_val.pk).first()
+            if effective_mode == PaymentModeChoices.REVENUE_SHARING and driver_val and date_val:
+                from apps.leaves.models import has_active_leave_for_user
+                if has_active_leave_for_user(driver_val.user_id, date_val):
+                    from rest_framework.exceptions import ValidationError
+                    raise ValidationError({'non_field_errors': ['Driver is on leave on this date. Cancel the leave to submit.']})
+            instance = serializer.save(**extra)
 
         AuditLog.objects.create(
             user=user,
@@ -313,7 +325,24 @@ class DailyCalculationViewSet(viewsets.ModelViewSet):
         if 'uber_screenshot_file' in self.request.FILES:
             extra['uber_screenshot_file'] = self.request.FILES['uber_screenshot_file']
 
-        instance = serializer.save(**extra)
+        from django.db import transaction
+        new_driver = serializer.validated_data.get('driver', old_obj.driver)
+        new_date = serializer.validated_data.get('date', old_obj.date)
+        new_mode = serializer.validated_data.get('payment_mode', old_obj.payment_mode)
+        changed_key = (
+            (new_driver.pk if new_driver else None) != old_obj.driver_id
+            or new_date != old_obj.date
+            or new_mode != old_obj.payment_mode
+        )
+        with transaction.atomic():
+            if changed_key and new_driver:
+                DriverProfile.objects.select_for_update().filter(pk=new_driver.pk).first()
+            if changed_key and new_mode == PaymentModeChoices.REVENUE_SHARING and new_driver and new_date:
+                from apps.leaves.models import has_active_leave_for_user
+                if has_active_leave_for_user(new_driver.user_id, new_date):
+                    from rest_framework.exceptions import ValidationError
+                    raise ValidationError({'non_field_errors': ['Driver is on leave on this date. Cancel the leave to submit.']})
+            instance = serializer.save(**extra)
         AuditLog.objects.create(
             user=user,
             action='UPDATE_CALCULATION',
