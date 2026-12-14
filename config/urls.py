@@ -27,6 +27,7 @@ urlpatterns = [
     path('api/maintenance/', include('apps.maintenance.urls')),
     path('api/reports/', include('apps.reports.urls')),
     path('api/fleet/', include('fleet.urls')),
+    path('api/leaves/', include('apps.leaves.urls')),
 ]
 
 from django.urls import re_path

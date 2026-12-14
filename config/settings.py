@@ -68,6 +68,7 @@ INSTALLED_APPS = [
     'apps.maintenance',
     'apps.reports',
     'fleet',
+    'apps.leaves',
 ]
 
 MIDDLEWARE = [
